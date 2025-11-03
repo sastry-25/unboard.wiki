@@ -1,6 +1,6 @@
 import json
 
-# API CONSTS
+API CONSTS
 PATH_INVENTORY  = "/inventory-management/inventory"
 PATH_ITEM       = "/inventory-management/inventory/items"
 PATH_ITEM_ID    = "/inventory-management/inventory/items/{id}"
