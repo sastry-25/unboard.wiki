@@ -1,3 +1,4 @@
+```
 import json
 
 API CONSTS
@@ -162,3 +163,4 @@ def lambda_handler(event, context):
             },
             'body': json.dumps({"error": "Internal server error", "message": str(e)})
         }
+```
