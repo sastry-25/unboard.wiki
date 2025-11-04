@@ -1,4 +1,4 @@
-Welcome to the unboard wiki!
+```
 import json
 import urllib.request
 import random
@@ -148,3 +148,4 @@ def lambda_handler(event, context):
             'orderDetails': order_info
         })
     }
+```
