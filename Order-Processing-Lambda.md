@@ -156,7 +156,6 @@ DB implementation
 import json
 import urllib.request
 import urllib.error
-import random
 import pymysql
 import pymysql.cursors
 import os
@@ -196,13 +195,12 @@ WHERE ITEM_NUMBER = %s
 
 PATH_ORDER = "/order-processing/order"
 
+
 def lambda_handler(event, context):
     print("=== LAMBDA START ===")
     print("TIME:", datetime.datetime.utcnow().isoformat())
-    print("RAW EVENT:", json.dumps(event)[:800])
 
     if isinstance(event, dict) and "requestContext" in event:
-        # API Gateway (REST or HTTP)
         path = event.get("requestContext", {}).get("resourcePath") or event.get("rawPath", "")
         method = (
             event.get("requestContext", {}).get("httpMethod")
@@ -223,7 +221,6 @@ def lambda_handler(event, context):
     print("METHOD VALUE:", method)
 
     if path != PATH_ORDER or method != "POST":
-        print("Invalid path/method. Falling back.")
         return _response(400, {"error": "Request not recognized", "path": path, "method": method}, "POST")
 
     if not isinstance(body, dict):
@@ -246,10 +243,11 @@ def lambda_handler(event, context):
             password=DB_PASSWORD,
             db=DB_SCHEMA,
             cursorclass=pymysql.cursors.DictCursor,
-            autocommit=False
+            autocommit=False,
         )
 
         validated_items = []
+        insufficient_stock = []
         total = 0.0
 
         print("STEP: Validating inventory...")
@@ -259,55 +257,24 @@ def lambda_handler(event, context):
                 r = urllib.request.urlopen(urllib.request.Request(url=url, method="GET"))
                 data = json.loads(r.read())
 
-                insufficient_stock = []
+                available_qty = data["AVAILABLE_QUANTITY"]
+                requested_qty = item["quantity"]
 
-                for item in order_items:
-                    try:
-                        r = urllib.request.urlopen(
-                            urllib.request.Request(url=API_URL + str(item["id"]), method="GET")
-                        )
-                        data = json.loads(r.read())
-
-                        if data["AVAILABLE_QUANTITY"] < item["quantity"]:
-                            insufficient_stock.append({
-                                "itemId": item["id"],
-                                "itemName": data["NAME"],
-                                "requested": item["quantity"],
-                                "available": data["AVAILABLE_QUANTITY"]
-                            })
-                        else:
-                            validated_items.append({
-                                "ITEM_NUMBER": data["ITEM_NUMBER"],
-                                "ITEM_NAME": data["NAME"],
-                                "QUANTITY": item["quantity"],
-                                "PRICE": data["UNIT_PRICE"]
-                            })
-                            total += item["quantity"] * data["UNIT_PRICE"]
-
-                    except urllib.error.HTTPError:
-                        return _response(404, {"message": f"Item {item['id']} not found"}, "POST")
-                    except Exception as e:
-                        print(f"Inventory lookup failed: {e}")
-                        return _response(500, {"message": "Error checking inventory"}, "POST")
-
-                if insufficient_stock:
-                    return _response(
-                        400,
-                        {
-                            "message": "Insufficient stock to fulfill your order.",
-                            "items": insufficient_stock
-                        },
-                        "POST"
-                    )
-
-
-                validated_items.append({
-                    "ITEM_NUMBER": data["ITEM_NUMBER"],
-                    "ITEM_NAME": data["NAME"],
-                    "QUANTITY": item["quantity"],
-                    "PRICE": data["UNIT_PRICE"]
-                })
-                total += item["quantity"] * data["UNIT_PRICE"]
+                if available_qty < requested_qty:
+                    insufficient_stock.append({
+                        "itemId": item["id"],
+                        "itemName": data["NAME"],
+                        "requested": requested_qty,
+                        "available": available_qty,
+                    })
+                else:
+                    validated_items.append({
+                        "ITEM_NUMBER": data["ITEM_NUMBER"],
+                        "ITEM_NAME": data["NAME"],
+                        "QUANTITY": requested_qty,
+                        "PRICE": data["UNIT_PRICE"],
+                    })
+                    total += requested_qty * data["UNIT_PRICE"]
 
             except urllib.error.HTTPError:
                 return _response(404, {"message": f"Item {item['id']} not found"}, "POST")
@@ -315,8 +282,19 @@ def lambda_handler(event, context):
                 print("Inventory check failed:", str(e))
                 return _response(500, {"message": "Error checking inventory", "error": str(e)}, "POST")
 
+        if insufficient_stock:
+            print("Insufficient stock:", insufficient_stock)
+            return _response(
+                400,
+                {
+                    "message": "Insufficient stock to fulfill your order.",
+                    "items": insufficient_stock,
+                },
+                "POST",
+            )
+
+        # Shipping info
         with conn.cursor() as cursor:
-            print("STEP: Inserting shipping info...")
             cursor.execute(
                 SQL_INSERT_SHIPPING,
                 (
@@ -326,49 +304,47 @@ def lambda_handler(event, context):
                     shipping.get("state", ""),
                     shipping.get("country", ""),
                     shipping.get("postalCode", ""),
-                    shipping.get("email", "")
-                )
+                    shipping.get("email", ""),
+                ),
             )
             shipping_id = cursor.lastrowid
 
+        # Payment info
         with conn.cursor() as cursor:
-            print("STEP: Inserting payment info...")
             cursor.execute(
                 SQL_INSERT_PAYMENT,
                 (
                     payment.get("cardHolder", ""),
                     payment.get("cardNumber", ""),
                     payment.get("expirationDate", ""),
-                    payment.get("cvv", "")
-                )
+                    payment.get("cvv", ""),
+                ),
             )
             payment_id = cursor.lastrowid
 
+        # Order
         with conn.cursor() as cursor:
-            print("STEP: Inserting order record...")
             cursor.execute(
                 SQL_INSERT_ORDER,
                 (
                     body.get("customerName", "Guest"),
                     body.get("customerEmail", shipping.get("email", "")),
                     shipping_id,
-                    payment_id
-                )
+                    payment_id,
+                ),
             )
             order_id = cursor.lastrowid
 
+        # Line items + stock updates
         with conn.cursor() as cursor:
-            print("STEP: Inserting order line items...")
             for item in validated_items:
                 cursor.execute(
                     SQL_INSERT_LINE_ITEM,
-                    (item["ITEM_NUMBER"], item["ITEM_NAME"], item["QUANTITY"], order_id)
+                    (item["ITEM_NUMBER"], item["ITEM_NAME"], item["QUANTITY"], order_id),
                 )
                 cursor.execute(SQL_UPDATE_STOCK, (item["QUANTITY"], item["ITEM_NUMBER"]))
 
-        print("STEP: Commit transaction...")
         conn.commit()
-
         confirmation_number = f"ORD-{order_id:06d}"
         print("ORDER SUCCESS:", confirmation_number)
 
@@ -380,9 +356,9 @@ def lambda_handler(event, context):
                 "orderTotal": round(total, 2),
                 "orderId": order_id,
                 "shippingId": shipping_id,
-                "paymentId": payment_id
+                "paymentId": payment_id,
             },
-            "POST"
+            "POST",
         )
 
     except Exception as e:
@@ -402,8 +378,8 @@ def _response(status, body_dict, method):
         "headers": {
             "Access-Control-Allow-Origin": "*",
             "Access-Control-Allow-Headers": "Content-Type",
-            "Access-Control-Allow-Methods": f"{method},OPTIONS"
+            "Access-Control-Allow-Methods": f"{method},OPTIONS",
         },
-        "body": json.dumps(body_dict)
+        "body": json.dumps(body_dict),
     }
 ```
