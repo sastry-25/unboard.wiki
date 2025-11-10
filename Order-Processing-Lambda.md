@@ -197,9 +197,6 @@ PATH_ORDER = "/order-processing/order"
 
 
 def lambda_handler(event, context):
-    print("=== LAMBDA START ===")
-    print("TIME:", datetime.datetime.utcnow().isoformat())
-
     if isinstance(event, dict) and "requestContext" in event:
         path = event.get("requestContext", {}).get("resourcePath") or event.get("rawPath", "")
         method = (
@@ -217,9 +214,6 @@ def lambda_handler(event, context):
         method = "POST"
         body = event
 
-    print("PATH VALUE:", path)
-    print("METHOD VALUE:", method)
-
     if path != PATH_ORDER or method != "POST":
         return _response(400, {"error": "Request not recognized", "path": path, "method": method}, "POST")
 
@@ -236,7 +230,6 @@ def lambda_handler(event, context):
 
     conn = None
     try:
-        print("STEP: Connecting to DB...")
         conn = pymysql.connect(
             host=DB_HOST,
             user=DB_USER,
@@ -250,7 +243,6 @@ def lambda_handler(event, context):
         insufficient_stock = []
         total = 0.0
 
-        print("STEP: Validating inventory...")
         for item in order_items:
             try:
                 url = f"{INVENTORY_API_BASE}/inventory-management/inventory/items/{item['id']}"
@@ -279,11 +271,9 @@ def lambda_handler(event, context):
             except urllib.error.HTTPError:
                 return _response(404, {"message": f"Item {item['id']} not found"}, "POST")
             except Exception as e:
-                print("Inventory check failed:", str(e))
                 return _response(500, {"message": "Error checking inventory", "error": str(e)}, "POST")
 
         if insufficient_stock:
-            print("Insufficient stock:", insufficient_stock)
             return _response(
                 400,
                 {
@@ -346,7 +336,6 @@ def lambda_handler(event, context):
 
         conn.commit()
         confirmation_number = f"ORD-{order_id:06d}"
-        print("ORDER SUCCESS:", confirmation_number)
 
         return _response(
             200,
@@ -364,7 +353,6 @@ def lambda_handler(event, context):
     except Exception as e:
         if conn:
             conn.rollback()
-        print("ERROR:", str(e))
         return _response(500, {"error": "Internal server error", "message": str(e)}, "POST")
 
     finally:
